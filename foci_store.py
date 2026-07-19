@@ -9,6 +9,7 @@ import datetime
 import json
 import os
 import sys
+import uuid
 
 APP_NAME = "Foci"
 DATE_FORMAT = "%Y-%m-%d"
@@ -174,6 +175,20 @@ def sanitize_event(raw_event, default_hour=5):
     if google_id is not None and not isinstance(google_id, str):
         event.pop("google_id", None)
 
+    if event.get("repeat") not in REPEAT_OPTIONS:
+        event.pop("repeat", None)
+    if not isinstance(event.get("series_id"), str) or not event.get("series_id"):
+        event.pop("series_id", None)
+        event.pop("repeat", None)  # a repeating event needs a series id
+    skips = event.get("skip_dates")
+    if isinstance(skips, list):
+        event["skip_dates"] = sorted({d for d in skips if isinstance(d, str)})
+    else:
+        event.pop("skip_dates", None)
+    # Runtime-only markers must never survive a load.
+    for key in [k for k in event if k.startswith("_")]:
+        del event[key]
+
     return event
 
 
@@ -193,6 +208,82 @@ def sanitize_events_by_date(raw_events, default_hour=5):
                     day.append(event)
         cleaned[date_key] = day
     return cleaned
+
+
+# --- Recurring events --------------------------------------------------------
+# A repeating event is stored once, on the day it starts, with a ``repeat`` rule
+# and a ``series_id``.  Other days get *virtual* copies at load time.  A copy
+# that the user changes is saved as a normal event carrying the same
+# ``series_id`` (an exception for that day); a copy the user deletes adds the
+# day to the original's ``skip_dates``.
+
+REPEAT_OPTIONS = ("daily", "weekdays", "weekly")
+REPEAT_CYCLE = (None,) + REPEAT_OPTIONS
+REPEAT_LABELS = {"daily": "Every day", "weekdays": "Weekdays", "weekly": "Weekly"}
+
+
+def parse_date(value):
+    """``"YYYY-MM-DD"`` -> ``datetime.date``, or ``None`` if it isn't one."""
+    try:
+        return datetime.datetime.strptime(value, DATE_FORMAT).date()
+    except (TypeError, ValueError):
+        return None
+
+
+def new_series_id():
+    return uuid.uuid4().hex[:12]
+
+
+def next_repeat(rule):
+    """The rule after ``rule`` in the R-key cycle: off -> daily -> weekdays -> weekly -> off."""
+    index = REPEAT_CYCLE.index(rule) if rule in REPEAT_CYCLE else 0
+    return REPEAT_CYCLE[(index + 1) % len(REPEAT_CYCLE)]
+
+
+def repeat_matches(rule, origin, day):
+    """True if an event starting on ``origin`` with ``rule`` repeats on ``day``."""
+    if rule not in REPEAT_OPTIONS or day <= origin:
+        return False
+    if rule == "daily":
+        return True
+    if rule == "weekdays":
+        return day.weekday() < 5
+    return day.weekday() == origin.weekday()  # weekly
+
+
+def expand_recurring(all_events, day):
+    """Virtual copies of repeating events that fall on ``day``.
+
+    Each copy is marked ``_virtual`` and remembers the date of its original in
+    ``_origin``.  Days that already hold an exception for a series, or that
+    are listed in the original's ``skip_dates``, get no copy.
+    """
+    day_key = day.strftime(DATE_FORMAT)
+    taken = {ev.get("series_id") for ev in all_events.get(day_key, []) if ev.get("series_id")}
+    copies = []
+    for origin_key in sorted(all_events):
+        origin = parse_date(origin_key)
+        if origin is None:
+            continue
+        for ev in all_events[origin_key]:
+            series_id = ev.get("series_id")
+            if not series_id or series_id in taken:
+                continue
+            if day_key in ev.get("skip_dates", ()):
+                continue
+            if not repeat_matches(ev.get("repeat"), origin, day):
+                continue
+            copy = {
+                k: v for k, v in ev.items()
+                if k not in ("repeat", "skip_dates", "done", "google_id", "todo_id")
+            }
+            copy["color"] = list(ev.get("color", DEFAULT_EVENT_COLOR))
+            copy["done"] = False
+            copy["_virtual"] = True
+            copy["_origin"] = origin_key
+            copy["_repeat"] = ev["repeat"]
+            copies.append(copy)
+    return copies
 
 
 # --- To-dos ------------------------------------------------------------------
