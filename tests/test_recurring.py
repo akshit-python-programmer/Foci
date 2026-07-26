@@ -70,3 +70,48 @@ def test_sanitize_keeps_valid_recurrence_and_drops_junk():
     assert "repeat" not in store.sanitize_event(gym(rule="hourly"))
     assert "repeat" not in store.sanitize_event({"title": "x", "repeat": "daily"})  # no series id
     assert "_virtual" not in store.sanitize_event({"title": "x", "_virtual": True})
+
+
+def _load(all_events, day):
+    stored = [dict(e) for e in all_events.get(iso(day), [])]
+    generated = store.expand_recurring(all_events, day)
+    return stored + [dict(g) for g in generated], generated
+
+
+def test_untouched_copies_are_not_stored():
+    all_events = {iso(MON): [gym()]}
+    shown, generated = _load(all_events, d(1))
+    assert store.collapse_virtual_events(shown, generated, all_events, iso(d(1))) == []
+
+
+def test_changed_copy_becomes_exception():
+    all_events = {iso(MON): [gym()]}
+    shown, generated = _load(all_events, d(1))
+    shown[0]["done"] = True
+    (saved,) = store.collapse_virtual_events(shown, generated, all_events, iso(d(1)))
+    assert saved["done"] is True and saved["series_id"] == "s1"
+    assert not any(k.startswith("_") for k in saved)
+    assert "repeat" not in saved
+
+
+def test_deleted_copy_is_skipped_on_the_original():
+    all_events = {iso(MON): [gym()]}
+    shown, generated = _load(all_events, d(1))
+    shown.clear()
+    assert store.collapse_virtual_events(shown, generated, all_events, iso(d(1))) == []
+    assert all_events[iso(MON)][0]["skip_dates"] == [iso(d(1))]
+    assert store.expand_recurring(all_events, d(1)) == []
+
+
+def test_plain_events_pass_through():
+    all_events = {iso(MON): [gym()]}
+    shown, generated = _load(all_events, d(1))
+    shown.append({"title": "Lunch", "hour": 12})
+    out = store.collapse_virtual_events(shown, generated, all_events, iso(d(1)))
+    assert out == [{"title": "Lunch", "hour": 12}]
+
+
+def test_find_series_origin():
+    all_events = {iso(MON): [gym()], iso(d(1)): [{"title": "x", "series_id": "s1"}]}
+    assert store.find_series_origin(all_events, "s1") == iso(MON)
+    assert store.find_series_origin(all_events, "nope") is None

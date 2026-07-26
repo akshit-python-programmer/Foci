@@ -286,6 +286,61 @@ def expand_recurring(all_events, day):
     return copies
 
 
+_COMPARED_FIELDS = ("title", "hour", "minute", "duration", "done", "color", "icon")
+
+
+def _same_event(a, b):
+    return all(a.get(k) == b.get(k) for k in _COMPARED_FIELDS)
+
+
+def collapse_virtual_events(day_events, generated, all_events, day_key):
+    """Turn a day's on-screen list back into what should be stored for that day.
+
+    ``generated`` is what :func:`expand_recurring` produced when the day was
+    loaded.  Virtual copies the user left alone are dropped (they will be
+    generated again), changed ones become exceptions, and copies that were
+    deleted add ``day_key`` to their original's ``skip_dates`` in
+    ``all_events``.
+    """
+    originals = {gen["series_id"]: gen for gen in generated}
+    kept, present = [], set()
+    for ev in day_events:
+        if not ev.get("_virtual"):
+            kept.append(ev)
+            continue
+        series_id = ev.get("series_id")
+        present.add(series_id)
+        template = originals.get(series_id)
+        if template is not None and _same_event(ev, template):
+            continue
+        kept.append({k: v for k, v in ev.items() if not k.startswith("_")})
+
+    for series_id, gen in originals.items():
+        if series_id not in present:
+            skip_day(all_events, gen["_origin"], series_id, day_key)
+    return kept
+
+
+def skip_day(all_events, origin_key, series_id, day_key):
+    """Stop a series from appearing on ``day_key``."""
+    for ev in all_events.get(origin_key, []):
+        if ev.get("series_id") == series_id and ev.get("repeat"):
+            skips = set(ev.get("skip_dates", []))
+            skips.add(day_key)
+            ev["skip_dates"] = sorted(skips)
+            return True
+    return False
+
+
+def find_series_origin(all_events, series_id):
+    """Date key of the stored original of ``series_id``, or ``None``."""
+    for date_key, day in all_events.items():
+        for ev in day:
+            if ev.get("series_id") == series_id and ev.get("repeat"):
+                return date_key
+    return None
+
+
 # --- To-dos ------------------------------------------------------------------
 
 def sanitize_todos(items):
