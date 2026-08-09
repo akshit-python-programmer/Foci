@@ -28,6 +28,13 @@ from foci_store import (
     remove_todo_at,
     move_selection,
     clamp_selection,
+    expand_recurring,
+    collapse_virtual_events,
+    find_series_origin,
+    new_series_id,
+    next_repeat,
+    skip_day,
+    REPEAT_LABELS,
 )
 pygame.mixer.pre_init(44100, -16, 2, 2048) # Ensure high quality audio
 pygame.init()
@@ -556,6 +563,7 @@ DATA_FILE = os.path.join(DATA_DIR, "events.json")
 TODO_FILE = os.path.join(DATA_DIR, "todos.json")
 all_events = {}
 events = []
+generated_events = []  # virtual copies of repeating events made by load_events()
 todos = []
 selected_date = datetime.date.today()
 user_coins = 0
@@ -591,7 +599,7 @@ def save_todos():
 
 
 def load_events():
-    global all_events, events, user_coins
+    global all_events, events, user_coins, generated_events
     all_events = sanitize_events_by_date(
         read_json_file(DATA_FILE, {}), default_hour=START_HOUR
     )
@@ -601,7 +609,9 @@ def load_events():
 
     if date_str in all_events:
         events.extend(all_events[date_str])
-    
+    generated_events = expand_recurring(all_events, selected_date)
+    events.extend(dict(copy) for copy in generated_events)
+
     # Load coins from a separate simple file
     player_data = read_json_file(PLAYER_DATA_FILE, {})
     if not isinstance(player_data, dict):
@@ -628,8 +638,68 @@ def load_coin_animation():
 
 def save_events():
     date_str = selected_date.strftime("%Y-%m-%d")
-    all_events[date_str] = events
+    # Repeating events are stored once; only edits to today's copies are kept.
+    all_events[date_str] = collapse_virtual_events(events, generated_events, all_events, date_str)
     write_json_file(DATA_FILE, all_events, ensure_ascii=False)
+
+
+def show_toast(text, duration=2.5):
+    """Short non-blocking message, drawn by the same code as the quotes."""
+    active_quotes.append({
+        "text": text,
+        "start_time": time.time(),
+        "duration": duration,
+        "slide_in_duration": 0.4,
+        "fade_out_duration": 0.8,
+    })
+
+
+def event_repeat_rule(event):
+    """The repeat rule shown for an event (originals and their copies)."""
+    return event.get("repeat") or event.get("_repeat")
+
+
+def event_at_screen_pos(pos, current_scroll):
+    """The event drawn under ``pos`` on the day timeline, or ``None``."""
+    x, y = pos
+    if y < TOP_Y:
+        return None
+    event_layout = calculate_event_layout(events, WIDTH - EVENT_X - EVENT_RIGHT_MARGIN)
+    for event in reversed(events):
+        layout = event_layout.get(
+            get_event_id(event), {"x": EVENT_X, "width": WIDTH - EVENT_X - EVENT_RIGHT_MARGIN}
+        )
+        start_minutes = event["hour"] * 60 + event.get("minute", 0)
+        top = TOP_Y + (start_minutes - START_HOUR * 60) * (HOUR_HEIGHT / 60) - current_scroll
+        rect = pygame.Rect(layout["x"], top, layout["width"], event.get("duration", 60) * (HOUR_HEIGHT / 60))
+        if rect.collidepoint(x, y):
+            return event
+    return None
+
+
+def cycle_event_repeat(event):
+    """R key: off -> every day -> weekdays -> weekly -> off, for the whole series."""
+    target = event
+    series_id = event.get("series_id")
+    if series_id and not event.get("repeat"):
+        # A copy or an edited day: change the original the series comes from.
+        origin_key = event.get("_origin") or find_series_origin(all_events, series_id)
+        for candidate in all_events.get(origin_key, []):
+            if candidate.get("series_id") == series_id and candidate.get("repeat"):
+                target = candidate
+                break
+
+    rule = next_repeat(target.get("repeat"))
+    if rule:
+        target["repeat"] = rule
+        target.setdefault("series_id", new_series_id())
+        show_toast(f"'{target['title']}' repeats: {REPEAT_LABELS[rule].lower()}")
+    else:
+        target.pop("repeat", None)
+        target.pop("skip_dates", None)
+        show_toast(f"'{target['title']}' no longer repeats")
+    save_events()
+    load_events()
 
 
 def get_event_at_time(hour, minute):
@@ -1647,7 +1717,11 @@ def draw_day_view(event_layout, dragging_event=None, is_dragging_over_todo=False
             screen.blit(event_text, (checkbox_x + CHECKBOX_SIZE + 8, event_y + 10))
 
         # Duration on right
-        dur_text = font16.render(f"{event.get('duration', 60)} min", True, text_color)
+        dur_label = f"{event.get('duration', 60)} min"
+        rule = event_repeat_rule(event)
+        if rule:
+            dur_label += f" · {REPEAT_LABELS[rule].lower()}"
+        dur_text = font16.render(dur_label, True, text_color)
         screen.blit(
             dur_text, (event_rect.right - dur_text.get_width() - 10, event_y + 10)
         )
@@ -1811,7 +1885,7 @@ def draw_weekly_view(week_start_date):
 
         # Draw events for this day
         date_str = day.strftime("%Y-%m-%d")
-        day_events = all_events.get(date_str, [])
+        day_events = all_events.get(date_str, []) + expand_recurring(all_events, day)
         y = 160
         for ev in day_events:
             event_rect = pygame.Rect(x + 10, y, day_width - 20, 32)
@@ -3014,6 +3088,7 @@ SHORTCUTS = [
         ("Esc", "Clear selection"),
     ]),
     ("Calendar", [
+        ("R", "Repeat event under the mouse (daily / weekdays / weekly / off)"),
         ("Left / Right", "Previous / next day (week in weekly view)"),
         ("Home", "Jump to today"),
         ("W", "Toggle weekly view"),
@@ -3277,6 +3352,11 @@ def edit_or_delete_event_at_pos(pos, current_scroll, queue):
         delete_btn_rect = pygame.Rect(event_rect.right - 40, event_rect.y + 5, 32, 32)
         if delete_btn_rect.collidepoint(x, y):
             events.remove(event)
+            series_id = event.get("series_id")
+            if series_id and not event.get("repeat") and not event.get("_virtual"):
+                # Deleting an edited day of a series: keep the series off this day.
+                date_str = selected_date.strftime("%Y-%m-%d")
+                skip_day(all_events, find_series_origin(all_events, series_id), series_id, date_str)
             save_events()
             return True
         if edit_btn_rect.collidepoint(x, y):
@@ -5604,6 +5684,12 @@ def main_loop():
                     current_week_start = selected_date - datetime.timedelta(days=selected_date.weekday())
                 elif pe.key == pygame.K_h or pe.unicode == "?":
                     show_shortcuts_help()
+                elif pe.key == pygame.K_r:
+                    hovered = event_at_screen_pos(pygame.mouse.get_pos(), scroll_offset)
+                    if hovered is not None:
+                        cycle_event_repeat(hovered)
+                    else:
+                        show_toast("Hover over an event and press R to make it repeat")
 
         # --- Update and Draw Animations ---
         current_time = time.time()
