@@ -5,6 +5,7 @@ be imported and unit-tested without opening a window.  ``main.py`` wraps these
 functions with the app's live defaults (theme list, day hours, font paths).
 """
 
+import csv
 import datetime
 import json
 import os
@@ -339,6 +340,88 @@ def find_series_origin(all_events, series_id):
             if ev.get("series_id") == series_id and ev.get("repeat"):
                 return date_key
     return None
+
+
+# --- Backup: export / import --------------------------------------------------
+
+BACKUP_FORMAT = "foci-backup"
+BACKUP_VERSION = 1
+CSV_HEADER = ["date", "start", "end", "title", "duration_min", "done", "repeat"]
+
+
+def build_backup(all_events, todos, settings, coins, active_days=(), now=None):
+    """Everything a user would miss after reinstalling, as one JSON-ready dict."""
+    now = now or datetime.datetime.now()
+    return {
+        "format": BACKUP_FORMAT,
+        "version": BACKUP_VERSION,
+        "exported_at": now.isoformat(timespec="seconds"),
+        "events": {k: [dict(e) for e in v] for k, v in all_events.items()},
+        "todos": todos,
+        "settings": dict(settings),
+        "player": {"coins": max(0, safe_int(coins, 0)), "active_days": sorted(active_days)},
+    }
+
+
+def parse_backup(data, default_hour=5):
+    """Validate a loaded backup and return its cleaned contents.
+
+    Raises ``ValueError`` with a user-facing message if ``data`` is not a Foci
+    backup or comes from a newer version of the app.
+    """
+    if not isinstance(data, dict) or data.get("format") != BACKUP_FORMAT:
+        raise ValueError("This file is not a Foci backup.")
+    version = safe_int(data.get("version"), 0)
+    if version < 1:
+        raise ValueError("This Foci backup is damaged (missing version).")
+    if version > BACKUP_VERSION:
+        raise ValueError("This backup was made by a newer version of Foci.")
+
+    player = data.get("player") if isinstance(data.get("player"), dict) else {}
+    days = player.get("active_days")
+    return {
+        "events": sanitize_events_by_date(data.get("events"), default_hour),
+        "todos": sanitize_todos(data.get("todos")),
+        "settings": data.get("settings") if isinstance(data.get("settings"), dict) else {},
+        "coins": max(0, safe_int(player.get("coins"), 0)),
+        "active_days": sorted({d for d in days if parse_date(d)}) if isinstance(days, list) else [],
+    }
+
+
+def _hhmm(total_minutes):
+    total_minutes = max(0, min(total_minutes, 24 * 60))
+    return f"{total_minutes // 60:02d}:{total_minutes % 60:02d}"
+
+
+def events_csv_rows(all_events):
+    """Header plus one row per stored event, sorted by date and start time."""
+    rows = [CSV_HEADER]
+    for date_key in sorted(all_events):
+        day = sorted(all_events[date_key], key=lambda e: (e.get("hour", 0), e.get("minute", 0)))
+        for ev in day:
+            start = ev.get("hour", 0) * 60 + ev.get("minute", 0)
+            duration = ev.get("duration", 60)
+            rows.append([
+                date_key,
+                _hhmm(start),
+                _hhmm(start + duration),
+                ev.get("title", ""),
+                duration,
+                "yes" if ev.get("done") else "no",
+                ev.get("repeat", ""),
+            ])
+    return rows
+
+
+def write_events_csv(path, all_events):
+    """Write events as a spreadsheet-friendly CSV (UTF-8 with BOM for Excel)."""
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        csv.writer(f).writerows(events_csv_rows(all_events))
+
+
+def backup_filename(today=None):
+    today = today or datetime.date.today()
+    return f"foci-backup-{today.strftime(DATE_FORMAT)}.json"
 
 
 # --- To-dos ------------------------------------------------------------------
