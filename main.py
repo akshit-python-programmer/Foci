@@ -35,6 +35,10 @@ from foci_store import (
     next_repeat,
     skip_day,
     REPEAT_LABELS,
+    build_backup,
+    parse_backup,
+    write_events_csv,
+    backup_filename,
 )
 pygame.mixer.pre_init(44100, -16, 2, 2048) # Ensure high quality audio
 pygame.init()
@@ -641,6 +645,96 @@ def save_events():
     # Repeating events are stored once; only edits to today's copies are kept.
     all_events[date_str] = collapse_virtual_events(events, generated_events, all_events, date_str)
     write_json_file(DATA_FILE, all_events, ensure_ascii=False)
+
+
+def default_backup_dir():
+    home = os.path.expanduser("~")
+    for candidate in (os.path.join(home, "Documents"), os.path.join(home, "Downloads")):
+        if os.path.isdir(candidate):
+            return candidate
+    return home
+
+
+def ask_backup_path(save):
+    """Native file dialog via tkinter.
+
+    Returns the chosen path, ``None`` if the user cancelled, or ``False`` if no
+    dialog could be shown (e.g. tkinter isn't installed).
+    """
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+    except ImportError:
+        return False
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        options = {
+            "initialdir": default_backup_dir(),
+            "filetypes": [("Foci backup", "*.json"), ("All files", "*.*")],
+        }
+        if save:
+            path = filedialog.asksaveasfilename(
+                title="Export Foci backup", defaultextension=".json",
+                initialfile=backup_filename(), **options,
+            )
+        else:
+            path = filedialog.askopenfilename(title="Import Foci backup", **options)
+        root.destroy()
+    except Exception as e:  # no display, Tk version clash, ...
+        print(f"File dialog unavailable: {e}")
+        return False
+    return path or None
+
+
+def export_data():
+    """E key: write a JSON backup plus a CSV of events the user can open in a spreadsheet."""
+    path = ask_backup_path(save=True)
+    if path is None:
+        return
+    if path is False:
+        path = os.path.join(default_backup_dir(), backup_filename())
+    save_events()
+    backup = build_backup(all_events, todos, settings, user_coins)
+    csv_path = os.path.splitext(path)[0] + "-events.csv"
+    try:
+        write_json_file(path, backup, ensure_ascii=False)
+        write_events_csv(csv_path, all_events)
+    except OSError as e:
+        show_toast(f"Export failed: {e}", 4)
+        return
+    show_toast(f"Backup saved to {os.path.basename(path)}", 4)
+    print(f"Exported backup to {path} and {csv_path}")
+
+
+def import_data():
+    """I key: replace events, to-dos, settings and coins with a backup file."""
+    path = ask_backup_path(save=False)
+    if path is None:
+        return
+    if path is False:
+        candidates = sorted(glob.glob(os.path.join(default_backup_dir(), "foci-backup-*.json")))
+        if not candidates:
+            show_toast(f"No foci-backup-*.json found in {default_backup_dir()}", 4)
+            return
+        path = candidates[-1]
+    try:
+        restored = parse_backup(read_json_file(path), default_hour=START_HOUR)
+    except ValueError as e:
+        show_toast(str(e), 4)
+        return
+    if not show_confirmation_dialog("Replace all data with this backup?", "Yes, Import"):
+        return
+
+    write_json_file(DATA_FILE, restored["events"], ensure_ascii=False)
+    write_json_file(TODO_FILE, restored["todos"])
+    write_json_file(SETTINGS_FILE, sanitize_settings(restored["settings"]))
+    write_json_file(PLAYER_DATA_FILE, {"coins": restored["coins"]})
+    load_settings()
+    load_events()
+    load_todos()
+    show_toast(f"Imported {os.path.basename(path)}", 4)
 
 
 def show_toast(text, duration=2.5):
@@ -2235,7 +2329,7 @@ def show_settings():  # Reworked settings
                     return
 
 
-def show_confirmation_dialog(message):
+def show_confirmation_dialog(message, yes_label="Yes, Delete"):
     """Displays a modal confirmation dialog and returns True (Yes) or False (No)."""
     overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
     overlay.fill((0, 0, 0, 180))
@@ -2253,7 +2347,7 @@ def show_confirmation_dialog(message):
         screen.blit(msg_surf, (win_x + win_w // 2 - msg_surf.get_width() // 2, win_y + 40))
         pygame.draw.rect(screen, (100, 220, 100), yes_btn, border_radius=10)
         pygame.draw.rect(screen, (220, 100, 100), no_btn, border_radius=10)
-        yes_txt = font_btn.render("Yes, Delete", True, (0,0,0))
+        yes_txt = font_btn.render(yes_label, True, (0,0,0))
         no_txt = font_btn.render("No, Cancel", True, (0,0,0))
         screen.blit(yes_txt, (yes_btn.centerx - yes_txt.get_width()//2, yes_btn.centery - yes_txt.get_height()//2))
         screen.blit(no_txt, (no_btn.centerx - no_txt.get_width()//2, no_btn.centery - no_txt.get_height()//2))
@@ -3096,6 +3190,7 @@ SHORTCUTS = [
     ("App", [
         ("S", "Today's stats"),
         ("T", "Next theme"),
+        ("E  /  I", "Export backup (+ CSV)  /  Import backup"),
         ("?  or  H", "Show this help"),
     ]),
 ]
@@ -5684,6 +5779,10 @@ def main_loop():
                     current_week_start = selected_date - datetime.timedelta(days=selected_date.weekday())
                 elif pe.key == pygame.K_h or pe.unicode == "?":
                     show_shortcuts_help()
+                elif pe.key == pygame.K_e:
+                    export_data()
+                elif pe.key == pygame.K_i:
+                    import_data()
                 elif pe.key == pygame.K_r:
                     hovered = event_at_screen_pos(pygame.mouse.get_pos(), scroll_offset)
                     if hovered is not None:
