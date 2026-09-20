@@ -342,6 +342,57 @@ def find_series_origin(all_events, series_id):
     return None
 
 
+# --- Streaks -----------------------------------------------------------------
+# A day counts towards the streak if the user checked off an event or a to-do,
+# or finished a focus session.  Event completions are read from events.json;
+# to-dos and focus sessions are logged in player_data.json as "active_days".
+
+ACTIVE_DAYS_LIMIT = 800  # a little over two years of history
+
+
+def record_active_day(active_days, day=None):
+    """Return ``active_days`` (ISO strings) with ``day`` added, sorted and trimmed."""
+    day = day or datetime.date.today()
+    days = {d for d in active_days if parse_date(d)}
+    days.add(day.strftime(DATE_FORMAT))
+    return sorted(days)[-ACTIVE_DAYS_LIMIT:]
+
+
+def active_dates(all_events, active_days=(), today=None):
+    """Set of ``datetime.date`` on which something was completed, up to ``today``."""
+    today = today or datetime.date.today()
+    dates = {parse_date(d) for d in active_days}
+    for date_key, day in all_events.items():
+        if any(ev.get("done") and not ev.get("_virtual") for ev in day):
+            dates.add(parse_date(date_key))
+    return {d for d in dates if d is not None and d <= today}
+
+
+def compute_streak(dates, today=None):
+    """``(current, best)`` streak lengths in days.
+
+    The current streak is still alive if the last active day was yesterday:
+    today isn't over yet, so not having done anything *today* doesn't break it.
+    """
+    today = today or datetime.date.today()
+    dates = {d for d in dates if d <= today}
+    one_day = datetime.timedelta(days=1)
+
+    current = 0
+    cursor = today if today in dates else today - one_day
+    while cursor in dates:
+        current += 1
+        cursor -= one_day
+
+    best = run = 0
+    previous = None
+    for d in sorted(dates):
+        run = run + 1 if previous is not None and d - previous == one_day else 1
+        best = max(best, run)
+        previous = d
+    return current, best
+
+
 # --- Backup: export / import --------------------------------------------------
 
 BACKUP_FORMAT = "foci-backup"
