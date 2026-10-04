@@ -260,7 +260,8 @@ def update_and_draw_quotes(active_quotes, screen, WIDTH, HEIGHT, font):
         screen.blit(text_surf, text_surf.get_rect(center=box_rect.center))
 
 
-def show_stats_popup(events, screen ,font_cache , font_path , WIDTH , HEIGHT):
+def show_stats_popup(events, screen, font_cache, font_path, WIDTH, HEIGHT, streak=None):
+    """Today's progress donuts; ``streak`` is an optional ``(current, best)`` pair."""
     total = len(events)
     completed = sum(1 for e in events if e.get("done"))
     total_minutes = sum(e.get("duration", 60) for e in events)
@@ -292,6 +293,7 @@ def show_stats_popup(events, screen ,font_cache , font_path , WIDTH , HEIGHT):
     CHART_BG = (225, 230, 235)
     TASKS_COLOR = (0, 191, 255)
     TIME_COLOR = (138, 43, 226)
+    STREAK_COLOR = (230, 120, 30)
 
     def draw_donut_chart(center_x, center_y, radius, progress, color, label, sub_label):
         # Draw shadow
@@ -345,6 +347,13 @@ def show_stats_popup(events, screen ,font_cache , font_path , WIDTH , HEIGHT):
         # Title
         title = font_title.render("Today's Progress", True, TEXT_COLOR)
         screen.blit(title, (win_x + win_w // 2 - title.get_width() // 2, win_y + 30))
+
+        if streak is not None:
+            current, best = streak
+            day_word = "day" if current == 1 else "days"
+            streak_line = f"Streak: {current} {day_word}   ·   Best: {best}"
+            streak_surf = font_sublabel.render(streak_line, True, STREAK_COLOR if current else (150, 150, 160))
+            screen.blit(streak_surf, (win_x + win_w // 2 - streak_surf.get_width() // 2, win_y + 78))
 
         # Animation logic
         elapsed = time.time() - start_time

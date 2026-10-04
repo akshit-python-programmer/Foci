@@ -39,6 +39,9 @@ from foci_store import (
     parse_backup,
     write_events_csv,
     backup_filename,
+    record_active_day,
+    active_dates,
+    compute_streak,
 )
 pygame.mixer.pre_init(44100, -16, 2, 2048) # Ensure high quality audio
 pygame.init()
@@ -546,7 +549,28 @@ PLAYER_DATA_FILE = os.path.join(DATA_DIR, "player_data.json")
 
 
 def save_player_data():
-    write_json_file(PLAYER_DATA_FILE, {"coins": max(0, safe_int(user_coins, 0))})
+    write_json_file(PLAYER_DATA_FILE, {
+        "coins": max(0, safe_int(user_coins, 0)),
+        "active_days": active_days,
+    })
+
+
+def current_streak():
+    """(current, best) streak in days."""
+    return compute_streak(active_dates(all_events, active_days))
+
+
+def mark_active_today():
+    """Log today as active; celebrate the first completion of the day."""
+    global active_days
+    today_key = datetime.date.today().strftime("%Y-%m-%d")
+    first_today = today_key not in active_days
+    active_days = record_active_day(active_days)
+    save_player_data()
+    if first_today:
+        streak, _ = current_streak()
+        if streak >= 2:
+            show_toast(f"{streak}-day streak! Keep it going")
 
 
 def load_settings():
@@ -571,6 +595,7 @@ generated_events = []  # virtual copies of repeating events made by load_events(
 todos = []
 selected_date = datetime.date.today()
 user_coins = 0
+active_days = []  # ISO dates with a completed to-do, event or focus session
 active_quotes = [] # For the new non-blocking quote system
 
 # --- Coin Animation State ---
@@ -603,7 +628,7 @@ def save_todos():
 
 
 def load_events():
-    global all_events, events, user_coins, generated_events
+    global all_events, events, user_coins, generated_events, active_days
     all_events = sanitize_events_by_date(
         read_json_file(DATA_FILE, {}), default_hour=START_HOUR
     )
@@ -621,6 +646,10 @@ def load_events():
     if not isinstance(player_data, dict):
         player_data = {}
     user_coins = max(0, safe_int(player_data.get("coins", 0), 0))
+    logged = player_data.get("active_days")
+    active_days = sorted(
+        {d for d in logged if foci_store.parse_date(d)}
+    ) if isinstance(logged, list) else []
 
 
 def load_coin_animation():
@@ -696,7 +725,7 @@ def export_data():
     if path is False:
         path = os.path.join(default_backup_dir(), backup_filename())
     save_events()
-    backup = build_backup(all_events, todos, settings, user_coins)
+    backup = build_backup(all_events, todos, settings, user_coins, active_days)
     csv_path = os.path.splitext(path)[0] + "-events.csv"
     try:
         write_json_file(path, backup, ensure_ascii=False)
@@ -730,7 +759,7 @@ def import_data():
     write_json_file(DATA_FILE, restored["events"], ensure_ascii=False)
     write_json_file(TODO_FILE, restored["todos"])
     write_json_file(SETTINGS_FILE, sanitize_settings(restored["settings"]))
-    write_json_file(PLAYER_DATA_FILE, {"coins": restored["coins"]})
+    write_json_file(PLAYER_DATA_FILE, {"coins": restored["coins"], "active_days": restored["active_days"]})
     load_settings()
     load_events()
     load_todos()
@@ -3073,6 +3102,8 @@ def toggle_checkbox_at_pos(pos, scroll_offset):
                 coins_earned = int(ev.get("duration", 60) / 5)
                 user_coins += coins_earned
                 save_player_data()
+                if selected_date == datetime.date.today():
+                    mark_active_today()
 
                 # --- Start Check-off Animation ---
                 event_height = ev.get("duration", 60) * (HOUR_HEIGHT / 60)
@@ -3165,6 +3196,7 @@ def toggle_todo_done(item):
                     ev["done"] = item["done"]
     if item["done"]:
         trigger_motivational_quote(active_quotes, WIDTH, HEIGHT, get_font_wrapper(22))
+        mark_active_today()
     save_todos()
 
 
@@ -5485,7 +5517,7 @@ def main_loop():
                             END_HOUR = settings["end_hour"]
                             continue
                         if btns["stats_btn"].collidepoint(pe.pos):
-                            show_stats_popup(events, screen, font_cache , settings.get("font_path") , WIDTH , HEIGHT)
+                            show_stats_popup(events, screen, font_cache, settings.get("font_path"), WIDTH, HEIGHT, streak=current_streak())
                             continue
                         if btns["credits_btn"].collidepoint(pe.pos):
                             show_credits()
@@ -5761,7 +5793,7 @@ def main_loop():
                     continue
                 if pe.key == pygame.K_s:
                     # (used to pass an undefined `font_path` and crash the app)
-                    show_stats_popup(events, screen, font_cache, settings.get("font_path"), WIDTH, HEIGHT)
+                    show_stats_popup(events, screen, font_cache, settings.get("font_path"), WIDTH, HEIGHT, streak=current_streak())
                 elif pe.key == pygame.K_t:
                     keys = list(THEMES.keys())
                     idx = keys.index(current_theme)
