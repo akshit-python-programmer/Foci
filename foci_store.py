@@ -19,6 +19,9 @@ DEFAULT_EVENT_COLOR = [181, 234, 215]
 MIN_EVENT_MINUTES = 15
 MAX_EVENT_MINUTES = 24 * 60
 
+POMODORO_DEFAULTS = {"pomodoro_work": 25, "pomodoro_short_break": 5, "pomodoro_long_break": 15}
+POMODORO_LIMITS = {"pomodoro_work": (5, 90), "pomodoro_short_break": (1, 30), "pomodoro_long_break": (5, 60)}
+
 
 # --- Paths -----------------------------------------------------------------
 
@@ -134,7 +137,13 @@ def sanitize_settings(loaded_settings, defaults, theme_names, resolve_font=None)
     if resolve_font is not None:
         font_path = resolve_font(font_path)
 
+    pomodoro = {
+        key: _clamp(safe_int(sanitized.get(key), defaults.get(key, fallback)), *POMODORO_LIMITS[key])
+        for key, fallback in POMODORO_DEFAULTS.items()
+    }
+
     return {
+        **pomodoro,
         "theme": theme,
         "start_hour": start_hour,
         "end_hour": end_hour,
@@ -391,6 +400,72 @@ def compute_streak(dates, today=None):
         best = max(best, run)
         previous = d
     return current, best
+
+
+# --- Pomodoro ----------------------------------------------------------------
+
+class PomodoroCycle:
+    """Work / break phases: work, short break, ... and a long break every ``rounds`` sessions.
+
+    Pure state machine: call :meth:`tick` with elapsed seconds and it returns
+    the phases that finished, so the UI can play a sound or log the session.
+    """
+
+    WORK, SHORT_BREAK, LONG_BREAK = "work", "short_break", "long_break"
+    LABELS = {WORK: "Focus", SHORT_BREAK: "Short break", LONG_BREAK: "Long break"}
+
+    def __init__(self, work=25, short_break=5, long_break=15, rounds=4):
+        self.minutes = {self.WORK: work, self.SHORT_BREAK: short_break, self.LONG_BREAK: long_break}
+        self.rounds = max(1, rounds)
+        self.completed_work = 0
+        self.phase = self.WORK
+        self.remaining = self.total
+
+    @classmethod
+    def from_settings(cls, settings):
+        return cls(
+            work=settings.get("pomodoro_work", POMODORO_DEFAULTS["pomodoro_work"]),
+            short_break=settings.get("pomodoro_short_break", POMODORO_DEFAULTS["pomodoro_short_break"]),
+            long_break=settings.get("pomodoro_long_break", POMODORO_DEFAULTS["pomodoro_long_break"]),
+        )
+
+    @property
+    def total(self):
+        return self.minutes[self.phase] * 60
+
+    @property
+    def label(self):
+        return self.LABELS[self.phase]
+
+    @property
+    def round_number(self):
+        """1-based number of the work session in the current set (for "2 / 4")."""
+        return self.completed_work % self.rounds + (1 if self.phase == self.WORK else 0) or self.rounds
+
+    def _advance(self):
+        if self.phase == self.WORK:
+            self.completed_work += 1
+            self.phase = self.LONG_BREAK if self.completed_work % self.rounds == 0 else self.SHORT_BREAK
+        else:
+            self.phase = self.WORK
+        self.remaining = self.total
+
+    def tick(self, seconds):
+        """Advance the clock; return the list of phases that ended (usually empty)."""
+        finished = []
+        seconds = max(0.0, seconds)
+        while seconds >= self.remaining:
+            seconds -= self.remaining
+            finished.append(self.phase)
+            self._advance()
+        self.remaining -= seconds
+        return finished
+
+    def skip(self):
+        """End the current phase now (counts a skipped work session as done)."""
+        ended = self.phase
+        self._advance()
+        return ended
 
 
 # --- Backup: export / import --------------------------------------------------

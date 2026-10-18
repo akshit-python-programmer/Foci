@@ -25,6 +25,9 @@ DEFAULTS = {
     "hour_height": 40,
     "confetti_on": True,
     "font_path": "assets/Domine.ttf",
+    "pomodoro_work": 25,
+    "pomodoro_short_break": 5,
+    "pomodoro_long_break": 15,
 }
 THEMES = {"Serene Morning", "Midnight Deep"}
 
