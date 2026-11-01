@@ -42,6 +42,8 @@ from foci_store import (
     record_active_day,
     active_dates,
     compute_streak,
+    PomodoroCycle,
+    POMODORO_DEFAULTS,
 )
 pygame.mixer.pre_init(44100, -16, 2, 2048) # Ensure high quality audio
 pygame.init()
@@ -498,6 +500,7 @@ DEFAULT_SETTINGS = {
     "hour_height": 40,
     "confetti_on": True,
     "font_path": DEFAULT_FONT_PATH,
+    **POMODORO_DEFAULTS,
 }
 settings = dict(DEFAULT_SETTINGS)
 
@@ -3595,7 +3598,11 @@ def show_coin_counter_popup(event):
 
 
 def show_focus_timer(event):
-    """Displays an interactive focus timer for the given event."""
+    """Interactive focus timer for the given event.
+
+    Space starts/pauses. P switches to Pomodoro mode (work and break phases
+    from settings), where N skips to the next phase.
+    """
     win_w, win_h = 300, 280
     try:
         win = pygame.display.set_mode((win_w, win_h), pygame.NOFRAME, vsync=1)
@@ -3614,11 +3621,24 @@ def show_focus_timer(event):
     font_timer = get_font_wrapper(64)
     font_small = get_font_wrapper(16)
 
+    BREAK_FG = (120, 180, 255)
+
     # --- Timer State ---
     total_seconds = event.get("duration", 60) * 60
     remaining_seconds = total_seconds
     is_paused = True
     last_tick = pygame.time.get_ticks()
+    pomodoro = None  # PomodoroCycle while in Pomodoro mode
+    session_logged = False
+
+    def phase_finished(phase):
+        if settings.get("sounds_on") and DING_SOUND:
+            try:
+                DING_SOUND.play()
+            except Exception:
+                pass
+        if phase == PomodoroCycle.WORK:
+            mark_active_today()
 
     # --- Button Rects ---
     play_pause_btn = pygame.Rect(win_w // 2 - 30, win_h - 80, 60, 60)
@@ -3637,6 +3657,13 @@ def show_focus_timer(event):
                 if e.key == pygame.K_SPACE:
                     is_paused = not is_paused
                     last_tick = pygame.time.get_ticks() # Reset tick to prevent jump
+                if e.key == pygame.K_p:
+                    pomodoro = None if pomodoro else PomodoroCycle.from_settings(settings)
+                    remaining_seconds = total_seconds
+                    is_paused = True
+                if e.key == pygame.K_n and pomodoro:
+                    phase_finished(pomodoro.skip())
+                    last_tick = pygame.time.get_ticks()
             if e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
                 if play_pause_btn.collidepoint(mx, my):
                     is_paused = not is_paused
@@ -3648,15 +3675,33 @@ def show_focus_timer(event):
                          running = False
 
         # --- Timer Logic ---
-        if not is_paused and remaining_seconds > 0:
-            now = pygame.time.get_ticks()
-            delta_seconds = (now - last_tick) / 1000.0
-            remaining_seconds -= delta_seconds
-            last_tick = now
-        
-        remaining_seconds = max(0, remaining_seconds)
-        if remaining_seconds == 0:
-            is_paused = True
+        if pomodoro:
+            if not is_paused:
+                now = pygame.time.get_ticks()
+                for phase in pomodoro.tick((now - last_tick) / 1000.0):
+                    phase_finished(phase)
+                last_tick = now
+        else:
+            if not is_paused and remaining_seconds > 0:
+                now = pygame.time.get_ticks()
+                delta_seconds = (now - last_tick) / 1000.0
+                remaining_seconds -= delta_seconds
+                last_tick = now
+
+            remaining_seconds = max(0, remaining_seconds)
+            if remaining_seconds == 0:
+                is_paused = True
+                if not session_logged:  # a full focus session counts for the streak
+                    session_logged = True
+                    phase_finished(PomodoroCycle.WORK)
+
+        if pomodoro:
+            shown_remaining, shown_total = pomodoro.remaining, pomodoro.total
+            on_break = pomodoro.phase != PomodoroCycle.WORK
+        else:
+            shown_remaining, shown_total = remaining_seconds, total_seconds
+            on_break = False
+        accent = BREAK_FG if on_break else BAR_FG
 
         # --- Drawing ---
         win.fill(BG_COLOR)
@@ -3666,20 +3711,33 @@ def show_focus_timer(event):
         title_surf = font_title.render(truncate_text(event['title'], font_title, win_w - 40), True, TEXT_COLOR)
         win.blit(title_surf, (win_w // 2 - title_surf.get_width() // 2, 20))
 
+        # Mode line: Pomodoro phase or a hint
+        if pomodoro:
+            mode_text = pomodoro.label
+            if not on_break:
+                mode_text += f"  {pomodoro.round_number} / {pomodoro.rounds}"
+            mode_surf = font_small.render(mode_text, True, accent)
+        else:
+            mode_surf = font_small.render("P: Pomodoro mode", True, (150, 155, 180))
+        win.blit(mode_surf, (win_w // 2 - mode_surf.get_width() // 2, 52))
+
         # Timer Text
-        time_str = format_time(remaining_seconds)
+        time_str = format_time(shown_remaining)
         timer_surf = font_timer.render(time_str, True, TEXT_COLOR)
         win.blit(timer_surf, (win_w // 2 - timer_surf.get_width() // 2, 70))
 
         # Progress Bar
-        progress = 1.0 - (remaining_seconds / total_seconds) if total_seconds > 0 else 0
+        progress = 1.0 - (shown_remaining / shown_total) if shown_total > 0 else 0
         bar_rect = pygame.Rect(30, 160, win_w - 60, 15)
         pygame.draw.rect(win, BAR_BG, bar_rect, border_radius=8)
         fill_w = bar_rect.width * progress
-        pygame.draw.rect(win, BAR_FG, (bar_rect.x, bar_rect.y, fill_w, bar_rect.height), border_radius=8)
+        pygame.draw.rect(win, accent, (bar_rect.x, bar_rect.y, fill_w, bar_rect.height), border_radius=8)
+        if pomodoro:
+            hint = font_small.render("N: skip   P: exit", True, (150, 155, 180))
+            win.blit(hint, (win_w // 2 - hint.get_width() // 2, 182))
 
         # Play/Pause Button
-        pygame.draw.circle(win, BAR_FG, play_pause_btn.center, play_pause_btn.width // 2)
+        pygame.draw.circle(win, accent, play_pause_btn.center, play_pause_btn.width // 2)
         if is_paused: # Draw Play Icon
             pygame.draw.polygon(win, BG_COLOR, [
                 (play_pause_btn.centerx - 8, play_pause_btn.centery - 12),
