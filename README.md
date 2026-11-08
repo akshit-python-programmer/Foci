@@ -127,6 +127,11 @@ Both files are git-ignored and must never be committed.
 - Color picker (5 theme-matched swatches) and icon picker (30 Lucide SVG icons: brain, atom, code, rocket, trophy, and more)
 - Edit or delete existing events; editing can move an event to a different date
 
+### Repeating events
+- Hover over an event and press <kbd>R</kbd> to make it repeat **every day**, on **weekdays** or **weekly**; press again to cycle, until it's off
+- Repeating events show their rule next to the duration and appear in the weekly view
+- Changing or checking off one day's copy only affects that day; deleting it skips just that day
+
 ### Nested to-do list
 - Flat tasks and collapsible folders (e.g. Physics → Kinematics → today's problems)
 - Date tags: *Today*, *Tomorrow*, *on Mon*. Shown as a pill on each to-do (red when overdue) and rolled forward automatically each day, including to-dos inside folders
@@ -137,6 +142,7 @@ Both files are git-ignored and must never be committed.
 ### Focus timer
 - Click the ▶ button on any currently-active event to open a standalone focus timer popup
 - Large MM:SS countdown with a green progress bar; Space or the button to play/pause
+- **Pomodoro mode**: press <kbd>P</kbd> in the timer for 25-minute focus sessions and 5-minute breaks, with a 15-minute break after every fourth session. <kbd>N</kbd> skips to the next phase. Lengths are the `pomodoro_work`, `pomodoro_short_break` and `pomodoro_long_break` values in `settings.json`
 - Separate circular progress arc in the sidebar tracks the current event in real time with a rotating "bean" knob
 
 ### Lofi music player
@@ -160,6 +166,7 @@ Both files are git-ignored and must never be committed.
 
 ### Stats
 - Animated donut charts (ease-out cubic) showing tasks completed % and time focused % for the day
+- **Streaks**: your current and best run of days on which you checked off an event or to-do, or finished a focus session. A streak isn't broken until a whole day passes with nothing done
 
 ### Keyboard shortcuts
 *Suggested by **Fazal**.* Press <kbd>?</kbd> in the app to see them all.
@@ -177,6 +184,10 @@ Both files are git-ignored and must never be committed.
 | <kbd>W</kbd> | Toggle weekly view |
 | <kbd>S</kbd> | Today's stats |
 | <kbd>T</kbd> | Next theme |
+| <kbd>R</kbd> | Make the event under the mouse repeat (every day → weekdays → weekly → off) |
+| <kbd>E</kbd> | Export a backup (`.json`) and your events as a spreadsheet (`.csv`) |
+| <kbd>I</kbd> | Import a backup (asks before replacing anything) |
+| <kbd>P</kbd> / <kbd>N</kbd> | In the focus timer: Pomodoro mode / skip phase |
 | <kbd>?</kbd> / <kbd>H</kbd> | Show the shortcuts overlay |
 
 ### Weekly view
@@ -203,7 +214,7 @@ Both files are git-ignored and must never be committed.
 | `settings.json` | Theme, day hours, zoom, toggles |
 | `todos.json` | To-do list and folder tree |
 | `events.json` | Scheduled calendar events |
-| `player_data.json` | Coin count |
+| `player_data.json` | Coin count and the days that count towards your streak |
 
 Where they live:
 
@@ -213,6 +224,10 @@ Where they live:
 | Packaged app on Windows | `%APPDATA%\Foci` |
 | Packaged app on macOS | `~/Library/Application Support/Foci` |
 | Packaged app on Linux | `$XDG_DATA_HOME/Foci` (default `~/.local/share/Foci`) |
+
+### Backups
+
+Press <kbd>E</kbd> to save everything (events, to-dos, settings, coins and streak history) to one `foci-backup-YYYY-MM-DD.json` file, plus a `-events.csv` you can open in Excel or Google Sheets. Press <kbd>I</kbd> to restore a backup on a new computer. If no file dialog is available (tkinter not installed), export goes to your Documents folder and import picks the newest `foci-backup-*.json` there.
 | Any, with `FOCI_DATA_DIR` set | that folder |
 
 The files in `assets/` are git-ignored. Copy an `*.example.json` to get started, or just run the app and it creates fresh files. Corrupt or hand-edited files are repaired field by field on load instead of crashing the app.

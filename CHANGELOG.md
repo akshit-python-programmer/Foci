@@ -18,6 +18,10 @@ All notable changes to Foci are documented here. The format follows [Keep a Chan
 - Packaged builds call `multiprocessing.freeze_support()` so the lofi player subprocess starts correctly.
 
 ### Added
+- **Repeating events**: press <kbd>R</kbd> over an event to repeat it every day, on weekdays or weekly. Edits to one day's copy stay on that day.
+- **Backups**: <kbd>E</kbd> exports a JSON backup and a CSV of events; <kbd>I</kbd> imports a backup after confirming.
+- **Streaks** in the stats popup: current and best run of days with a completed event, to-do or focus session.
+- **Pomodoro mode** in the focus timer (<kbd>P</kbd>), with configurable work, short-break and long-break lengths.
 - **Keyboard shortcuts** for to-dos (select, check off, schedule, add, delete) and calendar navigation, plus a <kbd>?</kbd> help overlay. Suggested by Fazal.
 - **Three new themes**: Ocean Breeze, Lavender Dusk and Matcha Latte. Suggested by Anaconda bro.
 - To-dos show a date pill (*Today*, *Tomorrow*, *on Mon*), red when overdue.

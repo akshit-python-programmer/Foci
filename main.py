@@ -3217,10 +3217,10 @@ SHORTCUTS = [
         ("Esc", "Clear selection"),
     ]),
     ("Calendar", [
-        ("R", "Repeat event under the mouse (daily / weekdays / weekly / off)"),
         ("Left / Right", "Previous / next day (week in weekly view)"),
         ("Home", "Jump to today"),
         ("W", "Toggle weekly view"),
+        ("R", "Repeat hovered event (cycles)"),
     ]),
     ("App", [
         ("S", "Today's stats"),
